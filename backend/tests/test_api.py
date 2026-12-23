@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import create_access_token, get_current_user
 from app.config import settings
-from app.database import Base, get_db
+from app.database import Base, enable_sqlite_foreign_keys, get_db
 from app.main import app
 from app.models import User
 
@@ -22,6 +22,7 @@ test_engine = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+enable_sqlite_foreign_keys(test_engine)
 TestingSessionLocal = sessionmaker(
     autocommit=False, autoflush=False, bind=test_engine
 )

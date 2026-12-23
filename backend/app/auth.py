@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from pwdlib import PasswordHash
@@ -96,3 +96,25 @@ def get_current_user(
     if user is None:
         raise credentials_exception
     return user
+
+
+def get_optional_current_user(
+    request: Request,
+    auth: Optional[HTTPAuthorizationCredentials] = Depends(http_bearer),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """Return the authenticated user if a Bearer header is present, else None.
+
+    Returns None ONLY when the Authorization header is absent.
+    If an Authorization header IS supplied (even malformed, non-Bearer, or
+    empty), raises 401 Unauthorized.
+    """
+    if "authorization" not in request.headers:
+        return None
+    if auth is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return get_current_user(auth=auth, db=db)

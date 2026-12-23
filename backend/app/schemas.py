@@ -118,3 +118,206 @@ class UserResponse(UserBase):
 
     id: int
     created_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# M2 Commerce schemas
+# ---------------------------------------------------------------------------
+
+
+class RestaurantSummary(BaseModel):
+    """Restaurant catalog item with optional ETA metadata."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    city: str
+    cuisine: str
+    description: str
+    lat: float
+    lng: float
+    rating: float
+    open_hours: str
+    is_open: bool
+    price_band: int
+    avg_prep_minutes: Optional[int] = None
+    distance_km: Optional[float] = None
+    travel_minutes: Optional[int] = None
+    eta_minutes: Optional[int] = None
+    eta_source: str = "unavailable"
+    eta_is_estimate: bool = True
+    eta_note: Optional[str] = None
+
+
+class RestaurantListResponse(BaseModel):
+    """Paginated restaurant listing response."""
+
+    items: List[RestaurantSummary]
+    total: int
+
+
+class DishResponse(BaseModel):
+    """Menu dish response with ETA metadata."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    restaurant_id: str
+    name: str
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    allergens: List[str]
+    price: float
+    prep_minutes: int
+    rating: float
+    eta_minutes: Optional[int] = None
+    eta_source: str = "unavailable"
+    eta_is_estimate: bool = True
+    eta_note: Optional[str] = None
+
+
+class MenuResponse(BaseModel):
+    """Restaurant menu response."""
+
+    restaurant: RestaurantSummary
+    dishes: List[DishResponse]
+
+
+class CartItemAdd(BaseModel):
+    """Request body for adding an item to the authenticated user's cart.
+
+    Existing cart-level preference overrides are preserved across additions and
+    when switching restaurants with clear_existing=true unless reset_preferences=true
+    or explicit diet/allergens overrides are supplied.
+    """
+
+    dish_id: str = Field(..., min_length=1)
+    quantity: int = Field(default=1, ge=1)
+    clear_existing: bool = False
+    reset_preferences: bool = False
+    diet: Optional[DietEnum] = None
+    allergens: Optional[List[str]] = None
+
+    @field_validator("dish_id")
+    @classmethod
+    def validate_dish_id(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("dish_id cannot be empty")
+        return trimmed
+
+
+class CartItemUpdate(BaseModel):
+    """Request body for updating quantity of a cart item."""
+
+    quantity: int = Field(..., ge=1)
+    reset_preferences: bool = False
+    diet: Optional[DietEnum] = None
+    allergens: Optional[List[str]] = None
+
+
+class CartItemResponse(BaseModel):
+    """Serialized cart item with optional participant attribution."""
+
+    dish_id: str
+    dish_name: str
+    veg_type: str
+    jain_friendly: bool
+    allergens: List[str]
+    unit_price: float
+    prep_minutes: int
+    quantity: int
+    line_total: float
+    added_by_user_id: Optional[int] = None
+
+
+class CartResponse(BaseModel):
+    """Serialized user cart including active validation preferences and ETA."""
+
+    restaurant_id: Optional[str] = None
+    restaurant_name: Optional[str] = None
+    restaurant_is_open: Optional[bool] = None
+    items: List[CartItemResponse]
+    item_count: int
+    subtotal: float
+    active_diet: str
+    active_allergens: List[str]
+    preferences_source: str
+    diet_source: str
+    allergens_source: str
+    prep_minutes: Optional[int] = None
+    distance_km: Optional[float] = None
+    travel_minutes: Optional[int] = None
+    eta_minutes: Optional[int] = None
+    eta_source: str = "unavailable"
+    eta_is_estimate: bool = True
+    eta_note: Optional[str] = None
+
+
+class OrderCreate(BaseModel):
+    """Checkout request body with optional delivery and preference overrides."""
+
+    delivery_address: Optional[str] = None
+    delivery_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    delivery_lng: Optional[float] = Field(default=None, ge=-180, le=180)
+    reset_preferences: bool = False
+    diet: Optional[DietEnum] = None
+    allergens: Optional[List[str]] = None
+
+
+class OrderItemResponse(BaseModel):
+    """Serialized order item snapshot."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    dish_id: str
+    dish_name: str
+    veg_type: str
+    jain_friendly: bool
+    allergens: List[str]
+    unit_price: float
+    prep_minutes: int
+    quantity: int
+    line_total: float
+    added_by_user_id: Optional[int] = None
+
+
+class OrderStatusEventResponse(BaseModel):
+    """Serialized order lifecycle event."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    status: str
+    note: Optional[str] = None
+    changed_at: datetime
+
+
+class OrderResponse(BaseModel):
+    """Serialized order snapshot with items and lifecycle history."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    restaurant_id: str
+    restaurant_name: str
+    status: str
+    subtotal: float
+    delivery_fee: float
+    total: float
+    applied_diet: str
+    applied_allergens: List[str]
+    preferences_source: str
+    delivery_address: Optional[str] = None
+    delivery_lat: Optional[float] = None
+    delivery_lng: Optional[float] = None
+    prep_minutes: int
+    travel_minutes: Optional[int] = None
+    eta_minutes: Optional[int] = None
+    eta_source: str
+    placed_at: datetime
+    updated_at: datetime
+    items: List[OrderItemResponse]
+    status_history: List[OrderStatusEventResponse]

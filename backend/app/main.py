@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 import secrets
 import uuid
@@ -12,8 +13,10 @@ from app.auth import (
     get_password_hash,
     verify_password,
 )
+from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import User
+from app.routers.commerce import router as commerce_router
 from app.schemas import (
     EvalTokenRequest,
     EvalTokenResponse,
@@ -23,23 +26,38 @@ from app.schemas import (
     UserResponse,
     UserUpdate,
 )
+from app.simulator import simulator_loop
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifecycle manager for startup and shutdown events."""
     Base.metadata.create_all(bind=engine)
-    yield
+    stop_event = asyncio.Event()
+    sim_task = None
+    if settings.simulator_enabled:
+        sim_task = asyncio.create_task(simulator_loop(stop_event))
+    try:
+        yield
+    finally:
+        if sim_task is not None:
+            stop_event.set()
+            sim_task.cancel()
+            try:
+                await sim_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
     title="Twiggy Genie API",
     description=(
-        "Food-ordering platform for India AI Open 2026 hackathon - M1 Foundation"
+        "Food-ordering platform for India AI Open 2026 hackathon"
     ),
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
+app.include_router(commerce_router)
 
 
 @app.get("/health", tags=["Health"])

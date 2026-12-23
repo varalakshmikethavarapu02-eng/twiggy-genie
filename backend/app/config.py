@@ -8,6 +8,11 @@ class Settings(BaseSettings):
     secret_key: str
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
+    average_delivery_speed_kmh: float = 20.0
+    min_travel_minutes: int = 5
+    simulator_enabled: bool = True
+    simulator_tick_seconds: float = 2.0
+    simulator_step_seconds: float = 10.0
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -4,7 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.config import settings
-from app.database import Base
+from app.database import Base, enable_sqlite_foreign_keys
 from app.models import DietEnum, User
 from app.auth import (
     get_password_hash,
@@ -23,6 +23,7 @@ class TestFoundation(unittest.TestCase):
         self.engine = create_engine(
             "sqlite:///:memory:", connect_args={"check_same_thread": False}
         )
+        enable_sqlite_foreign_keys(self.engine)
         Base.metadata.create_all(bind=self.engine)
         self.SessionLocal = sessionmaker(
             autocommit=False, autoflush=False, bind=self.engine
