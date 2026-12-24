@@ -16,6 +16,7 @@ from app.auth import (
 from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import User
+from app.mcp_server import mcp_http_app, reset_mcp_session_manager
 from app.routers.commerce import router as commerce_router
 from app.schemas import (
     EvalTokenRequest,
@@ -33,20 +34,25 @@ from app.simulator import simulator_loop
 async def lifespan(app: FastAPI):
     """Lifecycle manager for startup and shutdown events."""
     Base.metadata.create_all(bind=engine)
-    stop_event = asyncio.Event()
-    sim_task = None
-    if settings.simulator_enabled:
-        sim_task = asyncio.create_task(simulator_loop(stop_event))
-    try:
-        yield
-    finally:
-        if sim_task is not None:
-            stop_event.set()
-            sim_task.cancel()
-            try:
-                await sim_task
-            except asyncio.CancelledError:
-                pass
+    # The MCP SDK session manager is single-use. FastAPI apps can enter their
+    # lifespan more than once (for example across TestClient instances), so
+    # create a fresh manager and bind it to the mounted transport each time.
+    session_manager = reset_mcp_session_manager()
+    async with session_manager.run():
+        stop_event = asyncio.Event()
+        sim_task = None
+        if settings.simulator_enabled:
+            sim_task = asyncio.create_task(simulator_loop(stop_event))
+        try:
+            yield
+        finally:
+            if sim_task is not None:
+                stop_event.set()
+                sim_task.cancel()
+                try:
+                    await sim_task
+                except asyncio.CancelledError:
+                    pass
 
 
 app = FastAPI(
@@ -182,3 +188,9 @@ def update_profile(
     db.commit()
     db.refresh(current_user)
     return current_user
+
+
+# Keep this fallback mount last so existing REST routes retain precedence.
+# The SDK app serves its own `/mcp` route, while the outer middleware authenticates
+# every Streamable HTTP exchange before the SDK handles it.
+app.mount("/", mcp_http_app)

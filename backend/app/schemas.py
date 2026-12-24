@@ -265,6 +265,31 @@ class OrderCreate(BaseModel):
     reset_preferences: bool = False
     diet: Optional[DietEnum] = None
     allergens: Optional[List[str]] = None
+    confirmation_id: Optional[str] = None
+
+
+class CheckoutPreviewResponse(BaseModel):
+    confirmation_id: str
+    expires_at: datetime
+    restaurant_id: str
+    restaurant_name: str
+    items: List[dict]
+    subtotal: float
+    delivery_fee: float
+    total: float
+    applied_diet: str
+    applied_allergens: List[str]
+    preferences_source: str
+    delivery_address: Optional[str] = None
+    delivery_lat: Optional[float] = None
+    delivery_lng: Optional[float] = None
+    prep_minutes: int
+    distance_km: Optional[float] = None
+    travel_minutes: Optional[int] = None
+    eta_minutes: Optional[int] = None
+    eta_source: str
+    eta_is_estimate: bool
+    eta_note: Optional[str] = None
 
 
 class OrderItemResponse(BaseModel):

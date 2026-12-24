@@ -34,6 +34,37 @@ STATUS_NOTES: Dict[str, str] = {
     OrderStatusEnum.DELIVERED.value: "Order delivered.",
 }
 
+PRE_DELIVERY_STATUSES = {
+    OrderStatusEnum.PLACED.value,
+    OrderStatusEnum.ACCEPTED.value,
+    OrderStatusEnum.PREPARING.value,
+}
+
+
+def cancel_order(db: Session, order: Order) -> Optional[Order]:
+    """Atomically cancel an order before it reaches out-for-delivery."""
+    expected_status = order.status
+    if expected_status not in PRE_DELIVERY_STATUSES:
+        return None
+    now = datetime.now(timezone.utc)
+    result = db.execute(
+        update(Order)
+        .where(Order.id == order.id, Order.status == expected_status)
+        .values(status=OrderStatusEnum.CANCELLED.value, updated_at=now)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        return None
+    db.add(OrderStatusEvent(
+        order_id=order.id,
+        status=OrderStatusEnum.CANCELLED.value,
+        note="Order cancelled by user.",
+        changed_at=now,
+    ))
+    db.commit()
+    db.expire(order)
+    return db.query(Order).filter(Order.id == order.id).first()
+
 
 def get_next_status(current_status: str) -> Optional[str]:
     """Return the next valid lifecycle status, or None if terminal/invalid."""

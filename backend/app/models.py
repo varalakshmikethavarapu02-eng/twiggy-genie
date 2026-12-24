@@ -219,6 +219,23 @@ class Order(Base):
     restaurant = relationship("Restaurant")
 
 
+class CheckoutConfirmation(Base):
+    """Single-use authorization for one exact, user-scoped checkout snapshot."""
+
+    __tablename__ = "checkout_confirmations"
+    __table_args__ = (
+        CheckConstraint("expires_at > created_at", name="ck_confirmation_expiry"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token_digest = Column(String(64), nullable=False, unique=True, index=True)
+    checkout_digest = Column(String(64), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    expires_at = Column(DateTime, nullable=False)
+    consumed_at = Column(DateTime, nullable=True)
+
+
 class OrderItem(Base):
     """Immutable snapshot of a dish ordered inside an Order."""
 

@@ -1,13 +1,17 @@
 from datetime import datetime, timezone
+from datetime import timedelta
+import hashlib
 import math
+import secrets
 from typing import Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, text
+from sqlalchemy import delete, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.auth import get_current_user, get_optional_current_user
+from app.checkout import checkout_snapshot
 from app.commerce import (
     calculate_eta,
     compute_city_centroids,
@@ -23,6 +27,7 @@ from app.database import get_db
 from app.models import (
     Cart,
     CartItem,
+    CheckoutConfirmation,
     DietEnum,
     Dish,
     Order,
@@ -41,10 +46,11 @@ from app.schemas import (
     MenuResponse,
     OrderCreate,
     OrderResponse,
+    CheckoutPreviewResponse,
     RestaurantListResponse,
     RestaurantSummary,
 )
-from app.simulator import TERMINAL_STATUSES, advance_order
+from app.simulator import TERMINAL_STATUSES, advance_order, cancel_order
 
 router = APIRouter(prefix="/api", tags=["Commerce"])
 
@@ -946,6 +952,38 @@ def clear_cart(
 # ---------------------------------------------------------------------------
 
 
+@router.post("/orders/preview", response_model=CheckoutPreviewResponse)
+def preview_order(
+    payload: Optional[OrderCreate] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Validate and preview the current checkout without changing its cart."""
+    req = payload or OrderCreate()
+    _validate_coord_pair(req.delivery_lat, req.delivery_lng, label="delivery coordinates")
+    diet_override, allergens_override = _extract_preference_overrides(req)
+    snapshot = checkout_snapshot(
+        db, current_user, delivery_address=req.delivery_address,
+        delivery_lat=req.delivery_lat, delivery_lng=req.delivery_lng,
+        reset_preferences=req.reset_preferences, diet_override=diet_override,
+        allergens_override=allergens_override,
+    )
+    confirmation_id = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(minutes=10)
+    db.add(CheckoutConfirmation(
+        user_id=current_user.id,
+        token_digest=hashlib.sha256(confirmation_id.encode()).hexdigest(),
+        checkout_digest=snapshot.digest,
+        created_at=now,
+        expires_at=expires_at,
+    ))
+    db.commit()
+    return CheckoutPreviewResponse(
+        confirmation_id=confirmation_id, expires_at=expires_at, **snapshot.data
+    )
+
+
 @router.post(
     "/orders",
     response_model=OrderResponse,
@@ -956,19 +994,13 @@ def place_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Atomically revalidate cart, snapshot order details, and clear cart."""
+    """Atomically consume a valid checkout confirmation, place, and clear cart."""
     req = payload or OrderCreate()
-    _validate_coord_pair(
-        req.delivery_lat, req.delivery_lng, label="delivery coordinates"
-    )
+    if not req.confirmation_id:
+        raise HTTPException(status_code=400, detail="A valid checkout confirmation_id is required.")
+    _validate_coord_pair(req.delivery_lat, req.delivery_lng, label="delivery coordinates")
     diet_override, allergens_override = _extract_preference_overrides(req)
 
-    # Acquire an immediate write lock on SQLite so concurrent checkouts serialize
-    # before reading cart items (prevents duplicate orders from the same cart).
-    user_id = current_user.id
-    user_diet = current_user.diet
-    user_allergens = list(current_user.allergens or [])
-    user_address = current_user.address
     bind = db.get_bind()
     if bind is not None and bind.dialect.name == "sqlite":
         if db.in_transaction():
@@ -976,191 +1008,67 @@ def place_order(
         db.execute(text("BEGIN IMMEDIATE"))
 
     try:
-        cart = (
-            db.query(Cart)
-            .options(
-                joinedload(Cart.items).joinedload(CartItem.dish),
-                joinedload(Cart.restaurant),
-            )
-            .filter(Cart.user_id == user_id)
-            .first()
-        )
-        if cart is None or not cart.items or cart.restaurant_id is None:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cart is empty. Add items before placing an order.",
-            )
-
-        restaurant = (
-            db.query(Restaurant)
-            .filter(Restaurant.id == cart.restaurant_id)
-            .first()
-        )
-        if restaurant is None:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cart restaurant no longer exists.",
-            )
-        if not restaurant.is_open:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"Restaurant '{restaurant.name}' ({restaurant.id}) "
-                    "is currently closed and cannot accept orders."
-                ),
-            )
-
-        # Re-read user inside transaction so profile prefs are fresh if updated concurrently.
-        fresh_user = db.query(User).filter(User.id == user_id).first()
+        fresh_user = db.query(User).filter(User.id == current_user.id).first()
         if fresh_user is None:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        (
-            cart_diet,
-            cart_allergens,
-            _,
-            cart_diet_source,
-            cart_allergens_source,
-        ) = resolve_active_preferences(cart, fresh_user)
-
-        if req.reset_preferences:
-            applied_diet = fresh_user.diet
-            applied_allergens = list(fresh_user.allergens or [])
-            preferences_source = "profile"
-        else:
-            applied_diet = (
-                diet_override if diet_override is not None else cart_diet
-            )
-            applied_allergens = (
-                allergens_override
-                if allergens_override is not None
-                else cart_allergens
-            )
-            preferences_source = (
-                "override"
-                if (
-                    diet_override is not None
-                    or allergens_override is not None
-                    or cart_diet_source == "override"
-                    or cart_allergens_source == "override"
-                )
-                else "profile"
-            )
-
-        # Mandatory checkout-time revalidation of EVERY cart item.
-        cart_items = list(cart.items)
-        for item in cart_items:
-            violation = validate_dish_for_preferences(
-                item.dish, applied_diet, applied_allergens
-            )
-            if violation:
-                db.rollback()
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Checkout validation failed: {violation}",
-                )
-
-        subtotal = round(
-            sum(item.dish.price * item.quantity for item in cart_items), 2
-        )
-        delivery_fee = 0.0
-        total = subtotal
-        max_prep = max(item.dish.prep_minutes for item in cart_items)
-
-        origin_lat, origin_lng, eta_source = resolve_delivery_location(
-            db,
-            explicit_lat=req.delivery_lat,
-            explicit_lng=req.delivery_lng,
-            user=fresh_user,
-            fallback_city=restaurant.city,
-        )
-        eta = calculate_eta(
-            prep_minutes=max_prep,
-            origin_lat=origin_lat,
-            origin_lng=origin_lng,
-            restaurant=restaurant,
-            eta_source=eta_source,
-        )
-
-        delivery_address = (
-            req.delivery_address.strip()
-            if req.delivery_address and req.delivery_address.strip()
-            else (fresh_user.address or user_address)
+            raise HTTPException(status_code=401, detail="Could not validate credentials", headers={"WWW-Authenticate": "Bearer"})
+        snapshot = checkout_snapshot(
+            db, fresh_user, delivery_address=req.delivery_address,
+            delivery_lat=req.delivery_lat, delivery_lng=req.delivery_lng,
+            reset_preferences=req.reset_preferences, diet_override=diet_override,
+            allergens_override=allergens_override,
         )
         now = datetime.now(timezone.utc)
-
-        # Atomically claim and remove the cart items; if rowcount differs,
-        # another checkout already consumed them.
-        delete_result = db.execute(
-            delete(CartItem).where(CartItem.cart_id == cart.id)
-        )
-        if delete_result.rowcount != len(cart_items):
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cart is empty or was modified concurrently. Please retry.",
+        consumed = db.execute(
+            update(CheckoutConfirmation)
+            .where(
+                CheckoutConfirmation.user_id == fresh_user.id,
+                CheckoutConfirmation.token_digest == hashlib.sha256(req.confirmation_id.encode()).hexdigest(),
+                CheckoutConfirmation.checkout_digest == snapshot.digest,
+                CheckoutConfirmation.consumed_at.is_(None),
+                CheckoutConfirmation.expires_at > now,
             )
+            .values(consumed_at=now)
+        )
+        if consumed.rowcount != 1:
+            raise HTTPException(status_code=400, detail="Checkout confirmation is invalid, expired, used, or no longer matches the cart.")
+
+        cart, restaurant, cart_items, data = snapshot.cart, snapshot.restaurant, snapshot.items, snapshot.data
+        delete_result = db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+        if delete_result.rowcount != len(cart_items):
+            raise HTTPException(status_code=400, detail="Cart is empty or was modified concurrently. Please retry.")
 
         order = Order(
-            user_id=user_id,
-            restaurant_id=restaurant.id,
-            status=OrderStatusEnum.PLACED.value,
-            subtotal=subtotal,
-            delivery_fee=delivery_fee,
-            total=total,
-            applied_diet=applied_diet,
-            applied_allergens=applied_allergens,
-            preferences_source=preferences_source,
-            delivery_address=delivery_address,
-            delivery_lat=origin_lat if eta_source != "city_centroid" else None,
-            delivery_lng=origin_lng if eta_source != "city_centroid" else None,
-            prep_minutes=max_prep,
-            travel_minutes=eta["travel_minutes"],
-            eta_minutes=eta["eta_minutes"],
-            eta_source=eta["eta_source"],
-            placed_at=now,
-            updated_at=now,
+            user_id=fresh_user.id, restaurant_id=restaurant.id,
+            status=OrderStatusEnum.PLACED.value, subtotal=data["subtotal"],
+            delivery_fee=data["delivery_fee"], total=data["total"],
+            applied_diet=data["applied_diet"], applied_allergens=data["applied_allergens"],
+            preferences_source=data["preferences_source"], delivery_address=data["delivery_address"],
+            delivery_lat=data["delivery_lat"], delivery_lng=data["delivery_lng"],
+            prep_minutes=data["prep_minutes"], travel_minutes=data["travel_minutes"],
+            eta_minutes=data["eta_minutes"], eta_source=data["eta_source"],
+            placed_at=now, updated_at=now,
         )
         for item in cart_items:
             dish = item.dish
-            order.items.append(
-                OrderItem(
-                    dish_id=dish.id,
-                    dish_name=dish.name,
-                    veg_type=dish.veg_type,
-                    jain_friendly=bool(dish.jain_friendly),
-                    allergens=list(dish.allergens or []),
-                    unit_price=dish.price,
-                    prep_minutes=dish.prep_minutes,
-                    quantity=item.quantity,
-                    line_total=round(dish.price * item.quantity, 2),
-                    added_by_user_id=item.added_by_user_id,
-                )
-            )
-        order.status_history.append(
-            OrderStatusEvent(
-                status=OrderStatusEnum.PLACED.value,
-                note="Order placed successfully.",
-                changed_at=now,
-            )
-        )
+            order.items.append(OrderItem(
+                dish_id=dish.id, dish_name=dish.name, veg_type=dish.veg_type,
+                jain_friendly=bool(dish.jain_friendly), allergens=list(dish.allergens or []),
+                unit_price=dish.price, prep_minutes=dish.prep_minutes,
+                quantity=item.quantity, line_total=round(dish.price * item.quantity, 2),
+                added_by_user_id=item.added_by_user_id,
+            ))
+        order.status_history.append(OrderStatusEvent(
+            status=OrderStatusEnum.PLACED.value,
+            note="Order placed successfully.", changed_at=now,
+        ))
         db.add(order)
-
         cart.restaurant_id = None
         cart.override_diet = None
         cart.override_allergens = None
         cart.updated_at = now
-
         db.commit()
     except HTTPException:
+        db.rollback()
         raise
     except Exception:
         db.rollback()
@@ -1168,11 +1076,7 @@ def place_order(
 
     created = (
         db.query(Order)
-        .options(
-            joinedload(Order.items),
-            joinedload(Order.status_history),
-            joinedload(Order.restaurant),
-        )
+        .options(joinedload(Order.items), joinedload(Order.status_history), joinedload(Order.restaurant))
         .filter(Order.id == order.id)
         .first()
     )
@@ -1266,6 +1170,33 @@ def advance_order_status(
             joinedload(Order.restaurant),
         )
         .filter(Order.id == order.id)
+        .first()
+    )
+    return _serialize_order(refreshed)
+
+
+@router.post("/orders/{order_id}/cancel", response_model=OrderResponse)
+def cancel_user_order(
+    order_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cancel an owned order before it reaches OUT_FOR_DELIVERY."""
+    order = (
+        db.query(Order)
+        .options(joinedload(Order.items), joinedload(Order.status_history), joinedload(Order.restaurant))
+        .filter(Order.id == order_id, Order.user_id == current_user.id)
+        .first()
+    )
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"Order {order_id} not found.")
+    updated = cancel_order(db, order)
+    if updated is None:
+        raise HTTPException(status_code=409, detail=f"Order {order_id} cannot be cancelled at its current status or changed concurrently.")
+    refreshed = (
+        db.query(Order)
+        .options(joinedload(Order.items), joinedload(Order.status_history), joinedload(Order.restaurant))
+        .filter(Order.id == order_id, Order.user_id == current_user.id)
         .first()
     )
     return _serialize_order(refreshed)

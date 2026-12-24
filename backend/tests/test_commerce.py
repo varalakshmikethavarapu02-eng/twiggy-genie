@@ -17,6 +17,7 @@ from app.database import Base, enable_sqlite_foreign_keys, get_db
 from app.main import app
 from app.models import (
     Cart,
+    CheckoutConfirmation,
     Dish,
     Order,
     OrderStatusEnum,
@@ -24,7 +25,7 @@ from app.models import (
     User,
 )
 from app.seed import seed_database
-from app.simulator import advance_due_orders, advance_order
+from app.simulator import advance_due_orders, advance_order, cancel_order
 
 # Isolated in-memory SQLite engine with FK enforcement enabled
 test_engine = create_engine(
@@ -104,6 +105,14 @@ class _CommerceTestBase(unittest.TestCase):
         )
         self.assertEqual(login_res.status_code, 200, login_res.text)
         return signup_res.json(), login_res.json()["access_token"]
+
+    def _place_order(self, headers, payload=None):
+        payload = dict(payload or {})
+        preview = self.client.post("/api/orders/preview", json=payload, headers=headers)
+        if preview.status_code != 200:
+            return preview
+        payload["confirmation_id"] = preview.json()["confirmation_id"]
+        return self.client.post("/api/orders", json=payload, headers=headers)
 
     def _find_dish(
         self,
@@ -794,7 +803,7 @@ class TestCartValidationAndPreferences(_CommerceTestBase):
         self.assertEqual(null_override.status_code, 422)
 
         # Checkout uses persisted overrides and snapshots them into the order.
-        order_res = self.client.post("/api/orders", json={}, headers=headers)
+        order_res = self._place_order(headers)
         self.assertEqual(order_res.status_code, 201, order_res.text)
         order = order_res.json()
         self.assertEqual(order["applied_diet"], "nonveg")
@@ -890,9 +899,7 @@ class TestCartValidationAndPreferences(_CommerceTestBase):
         self.assertEqual(data["preferences_source"], "profile")
 
         # Checkout with reset_preferences=true also records profile source.
-        order = self.client.post(
-            "/api/orders", json={"reset_preferences": True}, headers=headers
-        )
+        order = self._place_order(headers, {"reset_preferences": True})
         self.assertEqual(order.status_code, 201)
         self.assertEqual(order.json()["preferences_source"], "profile")
 
@@ -934,15 +941,11 @@ class TestOrdersAndSimulator(_CommerceTestBase):
         )
 
         # Empty cart cannot be checked out twice after success.
-        order_res = self.client.post(
-            "/api/orders",
-            json={
-                "delivery_address": "99 Brigade Road",
-                "delivery_lat": 12.9716,
-                "delivery_lng": 77.5946,
-            },
-            headers=headers,
-        )
+        order_res = self._place_order(headers, {
+            "delivery_address": "99 Brigade Road",
+            "delivery_lat": 12.9716,
+            "delivery_lng": 77.5946,
+        })
         self.assertEqual(order_res.status_code, 201, order_res.text)
         order = order_res.json()
         self.assertEqual(order["status"], "PLACED")
@@ -966,8 +969,85 @@ class TestOrdersAndSimulator(_CommerceTestBase):
         self.assertEqual(fetched["items"][0]["unit_price"], dish.price)
 
         # Cart is now empty, so duplicate checkout returns 400.
-        dup = self.client.post("/api/orders", json={}, headers=headers)
+        dup = self._place_order(headers)
         self.assertEqual(dup.status_code, 400)
+
+    def test_preview_is_read_only_and_confirmation_rejections(self):
+        _, token = self._create_user_and_token(diet="veg")
+        headers = {"Authorization": f"Bearer {token}"}
+        dish = self._find_dish(restaurant_id="R001", veg_type="veg")
+        self.client.post("/api/cart/items", json={"dish_id": dish.id, "quantity": 2}, headers=headers)
+        before = self.client.get("/api/cart", headers=headers).json()
+        preview = self.client.post("/api/orders/preview", json={}, headers=headers)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        body = preview.json()
+        self.assertEqual(body["items"][0]["quantity"], 2)
+        self.assertEqual(body["subtotal"], round(dish.price * 2, 2))
+        self.assertEqual(body["total"], body["subtotal"])
+        self.assertEqual(self.client.get("/api/cart", headers=headers).json(), before)
+
+        missing = self.client.post("/api/orders", json={}, headers=headers)
+        self.assertEqual(missing.status_code, 400)
+        wrong_user = self._create_user_and_token(email="wrong-confirm@example.com")[1]
+        wrong_headers = {"Authorization": f"Bearer {wrong_user}"}
+        self.client.post("/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=wrong_headers)
+        wrong = self.client.post("/api/orders", json={"confirmation_id": body["confirmation_id"]}, headers={"Authorization": f"Bearer {wrong_user}"})
+        self.assertEqual(wrong.status_code, 400)
+
+        self.client.post("/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=headers)
+        stale = self.client.post("/api/orders", json={"confirmation_id": body["confirmation_id"]}, headers=headers)
+        self.assertEqual(stale.status_code, 400)
+
+    def test_confirmation_expiry_reuse_and_valid_order(self):
+        _, token = self._create_user_and_token(diet="veg")
+        headers = {"Authorization": f"Bearer {token}"}
+        dish = self._find_dish(restaurant_id="R001", veg_type="veg")
+        self.client.post("/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=headers)
+        preview = self.client.post("/api/orders/preview", json={}, headers=headers).json()
+        with TestingSessionLocal() as db:
+            confirmation = db.query(CheckoutConfirmation).first()
+            confirmation.expires_at = confirmation.created_at + timedelta(microseconds=1)
+            db.commit()
+        expired = self.client.post("/api/orders", json={"confirmation_id": preview["confirmation_id"]}, headers=headers)
+        self.assertEqual(expired.status_code, 400)
+
+        preview = self.client.post("/api/orders/preview", json={}, headers=headers).json()
+        placed = self.client.post("/api/orders", json={"confirmation_id": preview["confirmation_id"]}, headers=headers)
+        self.assertEqual(placed.status_code, 201, placed.text)
+        reused = self.client.post("/api/orders", json={"confirmation_id": preview["confirmation_id"]}, headers=headers)
+        self.assertEqual(reused.status_code, 400)
+
+    def test_cancellation_owner_eligibility_and_simulator_race(self):
+        _, token_a = self._create_user_and_token(email="cancel-a@example.com", diet="nonveg")
+        _, token_b = self._create_user_and_token(email="cancel-b@example.com", diet="nonveg")
+        headers_a = {"Authorization": f"Bearer {token_a}"}
+        headers_b = {"Authorization": f"Bearer {token_b}"}
+        dish = self._find_dish(restaurant_id="R001")
+        self.client.post("/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=headers_a)
+        order_id = self._place_order(headers_a).json()["id"]
+        self.assertEqual(self.client.post(f"/api/orders/{order_id}/cancel", headers=headers_b).status_code, 404)
+        cancelled = self.client.post(f"/api/orders/{order_id}/cancel", headers=headers_a)
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertEqual(cancelled.json()["status"], "CANCELLED")
+        self.assertEqual(cancelled.json()["status_history"][-1]["status"], "CANCELLED")
+
+        self.client.post("/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=headers_a)
+        order_id = self._place_order(headers_a).json()["id"]
+        with TestingSessionLocal() as stale_db:
+            stale_order = stale_db.get(Order, order_id)
+            stale_db.expunge(stale_order)
+        with TestingSessionLocal() as sim_db:
+            live_order = sim_db.get(Order, order_id)
+            self.assertIsNotNone(advance_order(sim_db, live_order))
+        with TestingSessionLocal() as cancel_db:
+            self.assertIsNone(cancel_order(cancel_db, stale_order))
+        self.assertEqual(self.client.get(f"/api/orders/{order_id}", headers=headers_a).json()["status"], "ACCEPTED")
+
+        with TestingSessionLocal() as db:
+            order = db.get(Order, order_id)
+            order.status = OrderStatusEnum.OUT_FOR_DELIVERY.value
+            db.commit()
+        self.assertEqual(self.client.post(f"/api/orders/{order_id}/cancel", headers=headers_a).status_code, 409)
 
     def test_checkout_revalidates_restrictions_and_closed_restaurant(self):
         _, token = self._create_user_and_token(diet="veg", allergens=[])
@@ -979,6 +1059,7 @@ class TestOrdersAndSimulator(_CommerceTestBase):
             json={"dish_id": dish.id, "quantity": 1},
             headers=headers,
         )
+        initial_confirmation = self.client.post("/api/orders/preview", json={}, headers=headers).json()["confirmation_id"]
 
         # Case 1: Stricter allergen added to user profile before checkout blocks checkout.
         with TestingSessionLocal() as db:
@@ -988,18 +1069,19 @@ class TestOrdersAndSimulator(_CommerceTestBase):
         self.client.patch(
             "/api/profile", json={"allergens": ["peanut"]}, headers=headers
         )
-        blocked_allergen = self.client.post("/api/orders", json={}, headers=headers)
+        blocked_allergen = self.client.post("/api/orders", json={"confirmation_id": initial_confirmation}, headers=headers)
         self.assertEqual(blocked_allergen.status_code, 400)
         self.assertIn("peanut", blocked_allergen.json()["detail"].lower())
 
         # Restore allergen so we can verify closed-restaurant recheck.
         self.client.patch("/api/profile", json={"allergens": []}, headers=headers)
+        closed_confirmation = self.client.post("/api/orders/preview", json={}, headers=headers).json()["confirmation_id"]
         with TestingSessionLocal() as db:
             r = db.get(Restaurant, "R001")
             r.is_open = False
             db.commit()
 
-        blocked_closed = self.client.post("/api/orders", json={}, headers=headers)
+        blocked_closed = self.client.post("/api/orders", json={"confirmation_id": closed_confirmation}, headers=headers)
         self.assertEqual(blocked_closed.status_code, 400)
         self.assertIn("closed", blocked_closed.json()["detail"].lower())
 
@@ -1017,9 +1099,7 @@ class TestOrdersAndSimulator(_CommerceTestBase):
             json={"dish_id": dish.id, "quantity": 1},
             headers={"Authorization": f"Bearer {token_a}"},
         )
-        order_id = self.client.post(
-            "/api/orders", json={}, headers={"Authorization": f"Bearer {token_a}"}
-        ).json()["id"]
+        order_id = self._place_order({"Authorization": f"Bearer {token_a}"}).json()["id"]
 
         # User B cannot view, list, or advance User A's order.
         self.assertEqual(
@@ -1051,7 +1131,7 @@ class TestOrdersAndSimulator(_CommerceTestBase):
             json={"dish_id": dish.id, "quantity": 1},
             headers=headers,
         )
-        order_id = self.client.post("/api/orders", json={}, headers=headers).json()["id"]
+        order_id = self._place_order(headers).json()["id"]
 
         expected_sequence = [
             "ACCEPTED",
@@ -1087,9 +1167,7 @@ class TestOrdersAndSimulator(_CommerceTestBase):
             json={"dish_id": dish.id, "quantity": 1},
             headers=headers,
         )
-        cancelled_id = self.client.post(
-            "/api/orders", json={}, headers=headers
-        ).json()["id"]
+        cancelled_id = self._place_order(headers).json()["id"]
         with TestingSessionLocal() as db:
             o = db.get(Order, cancelled_id)
             o.status = OrderStatusEnum.CANCELLED.value
@@ -1113,11 +1191,11 @@ class TestOrdersAndSimulator(_CommerceTestBase):
         self.client.post(
             "/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=headers
         )
-        o1_id = self.client.post("/api/orders", json={}, headers=headers).json()["id"]
+        o1_id = self._place_order(headers).json()["id"]
         self.client.post(
             "/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=headers
         )
-        o2_id = self.client.post("/api/orders", json={}, headers=headers).json()["id"]
+        o2_id = self._place_order(headers).json()["id"]
 
         now = datetime.now(timezone.utc)
         with TestingSessionLocal() as db:
@@ -1192,10 +1270,13 @@ class TestOrdersAndSimulator(_CommerceTestBase):
                     json={"dish_id": "D0001", "quantity": 1},
                     headers=headers,
                 )
+                confirmation_id = client.post(
+                    "/api/orders/preview", json={}, headers=headers
+                ).json()["confirmation_id"]
 
                 def _checkout(_):
                     return TestClient(app).post(
-                        "/api/orders", json={}, headers=headers
+                        "/api/orders", json={"confirmation_id": confirmation_id}, headers=headers
                     ).status_code
 
                 with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1221,9 +1302,7 @@ class TestOrdersAndSimulator(_CommerceTestBase):
             json={"dish_id": dish.id, "quantity": 1},
             headers=headers,
         )
-        order_id = self.client.post(
-            "/api/orders", json={}, headers=headers
-        ).json()["id"]
+        order_id = self._place_order(headers).json()["id"]
 
         # Load stale copy showing PLACED, then advance via API to ACCEPTED.
         with TestingSessionLocal() as stale_db:
@@ -1277,7 +1356,7 @@ class TestOrdersAndSimulator(_CommerceTestBase):
         self.client.post(
             "/api/cart/items", json={"dish_id": dish.id, "quantity": 1}, headers=headers
         )
-        order_id = self.client.post("/api/orders", json={}, headers=headers).json()["id"]
+        order_id = self._place_order(headers).json()["id"]
 
         with TestingSessionLocal() as db:
             with self.assertRaises(IntegrityError):

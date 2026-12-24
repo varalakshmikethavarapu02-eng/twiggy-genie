@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     simulator_enabled: bool = True
     simulator_tick_seconds: float = 2.0
     simulator_step_seconds: float = 10.0
+    mcp_allowed_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
 
     model_config = SettingsConfigDict(
         env_file=".env",
