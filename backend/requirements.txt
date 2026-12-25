@@ -37,3 +37,4 @@ websockets==17.4
 pytest
 httpx<0.29.0
 mcp==2.4.1
+google-genai==3.12.0

@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import SecretStr
 
 
 class Settings(BaseSettings):
@@ -14,6 +15,9 @@ class Settings(BaseSettings):
     simulator_tick_seconds: float = 2.0
     simulator_step_seconds: float = 10.0
     mcp_allowed_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
+    gemini_api_key: SecretStr
+    gemini_model: str = "gemini-3.5-flash-lite"
+    mcp_base_url: str = "http://127.0.0.1:8000"
 
     model_config = SettingsConfigDict(
         env_file=".env",

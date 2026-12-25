@@ -15,6 +15,7 @@ from app.auth import (
 )
 from app.config import settings
 from app.database import Base, engine, get_db
+from app.genie import router as genie_router
 from app.models import User
 from app.mcp_server import mcp_http_app, reset_mcp_session_manager
 from app.routers.commerce import router as commerce_router
@@ -64,6 +65,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(commerce_router)
+app.include_router(genie_router)
 
 
 @app.get("/health", tags=["Health"])

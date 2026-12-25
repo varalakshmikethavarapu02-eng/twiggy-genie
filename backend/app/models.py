@@ -236,6 +236,26 @@ class CheckoutConfirmation(Base):
     consumed_at = Column(DateTime, nullable=True)
 
 
+class GenieConversation(Base):
+    """Trusted, user-scoped chat turns and pending checkout confirmation."""
+
+    __tablename__ = "genie_conversations"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    turns = Column(JSON, nullable=False, default=list)
+    turn_count = Column(Integer, nullable=False, default=0)
+    pending_confirmation_id = Column(String, nullable=True)
+    pending_confirmation_turn = Column(Integer, nullable=True)
+    pending_confirmation_expires_at = Column(Float, nullable=True)
+    updated_at = Column(
+        DateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
 class OrderItem(Base):
     """Immutable snapshot of a dish ordered inside an Order."""
 
