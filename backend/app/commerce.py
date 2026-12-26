@@ -335,3 +335,31 @@ def calculate_eta(
         "eta_is_estimate": is_estimate,
         "eta_note": note,
     }
+
+
+def saved_diet_restricts_dishes(diet: str | DietEnum) -> bool:
+    """Return True for profile diets that must exclude more permissive dishes."""
+    return normalize_diet(diet) in {
+        DietEnum.VEG.value,
+        DietEnum.JAIN.value,
+        DietEnum.EGGETARIAN.value,
+    }
+
+
+def saved_diet_allows_candidate(profile_diet: str | DietEnum, candidate_diet: str | DietEnum) -> bool:
+    """Return whether a candidate diet stays within the saved profile restriction."""
+    profile = normalize_diet(profile_diet)
+    candidate = normalize_diet(candidate_diet)
+    if profile == DietEnum.NONVEG.value:
+        return True
+    if profile == DietEnum.VEG.value:
+        return candidate in {DietEnum.VEG.value, DietEnum.JAIN.value}
+    if profile == DietEnum.JAIN.value:
+        return candidate == DietEnum.JAIN.value
+    if profile == DietEnum.EGGETARIAN.value:
+        return candidate in {
+            DietEnum.VEG.value,
+            DietEnum.JAIN.value,
+            DietEnum.EGGETARIAN.value,
+        }
+    return False

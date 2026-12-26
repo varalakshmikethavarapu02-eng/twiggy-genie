@@ -3,6 +3,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.commerce import normalize_allergens, validate_allergens
 from app.models import DietEnum
 
 
@@ -30,6 +31,7 @@ class UserBase(BaseModel):
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     diet: DietEnum = DietEnum.VEG
     allergens: List[str] = Field(default_factory=list)
+    food_dislikes: List[str] = Field(default_factory=list)
     default_budget: Optional[float] = Field(default=None, ge=0)
 
     @field_validator("email", mode="before")
@@ -41,6 +43,26 @@ class UserBase(BaseModel):
     @classmethod
     def validate_name(cls, value: str) -> str:
         return _validate_non_empty_name(value)
+
+    @field_validator("allergens")
+    @classmethod
+    def validate_allergens(cls, value: List[str]) -> List[str]:
+        try:
+            return validate_allergens(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("food_dislikes")
+    @classmethod
+    def normalize_food_dislikes(cls, value: List[str]) -> List[str]:
+        cleaned = []
+        seen = set()
+        for item in value:
+            text = str(item).strip().lower()
+            if text and text not in seen:
+                seen.add(text)
+                cleaned.append(text)
+        return cleaned
 
 
 class UserCreate(UserBase):
@@ -71,7 +93,9 @@ class UserUpdate(BaseModel):
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     diet: Optional[DietEnum] = None
     allergens: Optional[List[str]] = None
+    food_dislikes: Optional[List[str]] = None
     default_budget: Optional[float] = Field(default=None, ge=0)
+    onboarding_completed: Optional[bool] = None
 
     @field_validator("name")
     @classmethod
@@ -79,6 +103,30 @@ class UserUpdate(BaseModel):
         if value is None:
             return None
         return _validate_non_empty_name(value)
+
+    @field_validator("allergens")
+    @classmethod
+    def validate_allergens(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is None:
+            return None
+        try:
+            return validate_allergens(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("food_dislikes")
+    @classmethod
+    def normalize_food_dislikes(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is None:
+            return None
+        cleaned = []
+        seen = set()
+        for item in value:
+            text = str(item).strip().lower()
+            if text and text not in seen:
+                seen.add(text)
+                cleaned.append(text)
+        return cleaned
 
 
 class EvalTokenRequest(BaseModel):
@@ -116,8 +164,15 @@ class UserResponse(UserBase):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @field_validator("allergens")
+    @classmethod
+    def preserve_legacy_allergens_for_review(cls, value: List[str]) -> List[str]:
+        """Return pre-validation values so users can review legacy profile rows."""
+        return [str(item).strip().lower() for item in value if str(item).strip()]
+
     id: int
     created_at: datetime
+    onboarding_completed: bool
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +253,7 @@ class CartItemAdd(BaseModel):
     clear_existing: bool = False
     reset_preferences: bool = False
     diet: Optional[DietEnum] = None
+    diet_override_confirmed: bool = False
     allergens: Optional[List[str]] = None
 
     @field_validator("dish_id")
@@ -215,6 +271,7 @@ class CartItemUpdate(BaseModel):
     quantity: int = Field(..., ge=1)
     reset_preferences: bool = False
     diet: Optional[DietEnum] = None
+    diet_override_confirmed: bool = False
     allergens: Optional[List[str]] = None
 
 
@@ -264,6 +321,7 @@ class OrderCreate(BaseModel):
     delivery_lng: Optional[float] = Field(default=None, ge=-180, le=180)
     reset_preferences: bool = False
     diet: Optional[DietEnum] = None
+    diet_override_confirmed: bool = False
     allergens: Optional[List[str]] = None
     confirmation_id: Optional[str] = None
 

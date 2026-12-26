@@ -12,6 +12,7 @@ from app.commerce import (
     calculate_eta,
     resolve_active_preferences,
     resolve_delivery_location,
+    saved_diet_allows_candidate,
     validate_dish_for_preferences,
 )
 from app.models import Cart, CartItem, Restaurant, User
@@ -35,6 +36,7 @@ def checkout_snapshot(
     delivery_lng: Optional[float] = None,
     reset_preferences: bool = False,
     diet_override: Optional[str] = None,
+    diet_override_confirmed: bool = False,
     allergens_override: Optional[List[str]] = None,
 ) -> CheckoutSnapshot:
     """Load and validate a user's current cart and calculate checkout values."""
@@ -138,4 +140,15 @@ def checkout_snapshot(
         separators=(",", ":"),
         ensure_ascii=False,
     )
+    if diet_override is not None:
+        profile_diet = str(user.diet).strip().lower()
+        candidate_diet = str(diet_override).strip().lower()
+        if not saved_diet_allows_candidate(profile_diet, candidate_diet) and not diet_override_confirmed:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Your saved diet is '{profile_diet}'. Changing or overriding it requires "
+                    "explicit confirmation."
+                ),
+            )
     return CheckoutSnapshot(cart, restaurant, items, data, hashlib.sha256(canonical.encode()).hexdigest())

@@ -148,6 +148,9 @@ class GenieEndpointTests(unittest.TestCase):
         self.assertTrue(observed["session_closed"])
 
     def test_tool_dispatch_and_result_return_to_gemini(self):
+        self.user.food_dislikes = ["brinjal", "olives"]
+        self.db.commit()
+
         class FakeMCP:
             calls = []
 
@@ -191,6 +194,8 @@ class GenieEndpointTests(unittest.TestCase):
         self.assertEqual(body["structured_results"][0]["data"]["subtotal"], 25)
         self.assertEqual(fake_mcp.calls, [("view_cart", {})])
         self.assertIn("Hindi, and Hinglish", models.system_instruction)
+        self.assertIn("brinjal, olives", models.system_instruction)
+        self.assertIn("not allergies", models.system_instruction)
 
     def test_conversation_continuity_and_ownership(self):
         async def fake_chat(*, user_id, conversation_id, message, jwt_token, db):

@@ -17,6 +17,7 @@ from app.config import settings
 from app.database import Base, engine, get_db
 from app.genie import router as genie_router
 from app.models import User
+from app.migrations import initialize_database
 from app.mcp_server import mcp_http_app, reset_mcp_session_manager
 from app.routers.commerce import router as commerce_router
 from app.schemas import (
@@ -34,7 +35,7 @@ from app.simulator import simulator_loop
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifecycle manager for startup and shutdown events."""
-    Base.metadata.create_all(bind=engine)
+    initialize_database(engine)
     # The MCP SDK session manager is single-use. FastAPI apps can enter their
     # lifespan more than once (for example across TestClient instances), so
     # create a fresh manager and bind it to the mounted transport each time.
@@ -101,6 +102,7 @@ def signup(user_in: UserCreate, db: Session = Depends(get_db)):
         longitude=user_in.longitude,
         diet=user_in.diet.value if hasattr(user_in.diet, "value") else user_in.diet,
         allergens=user_in.allergens,
+        food_dislikes=user_in.food_dislikes,
         default_budget=user_in.default_budget,
     )
     db.add(user)
@@ -176,7 +178,7 @@ def update_profile(
 ):
     """Update only the supplied profile fields for the authenticated user."""
     updates = profile_in.model_dump(exclude_unset=True)
-    non_nullable_fields = {"name", "diet", "allergens"}
+    non_nullable_fields = {"name", "diet", "allergens", "onboarding_completed"}
     for field, value in updates.items():
         if field in non_nullable_fields and value is None:
             raise HTTPException(

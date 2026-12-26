@@ -75,7 +75,8 @@ class TestAuthEndpoints(unittest.TestCase):
             "latitude": 12.9716,
             "longitude": 77.5946,
             "diet": "veg",
-            "allergens": ["nuts"],
+            "allergens": ["peanuts"],
+            "food_dislikes": [" Brinjal ", "brinjal", "olives"],
             "default_budget": 450.0,
         }
         response = self.client.post("/api/auth/signup", json=payload)
@@ -85,7 +86,9 @@ class TestAuthEndpoints(unittest.TestCase):
         self.assertEqual(data["name"], "Alice Smith")
         self.assertEqual(data["city"], "Bangalore")
         self.assertEqual(data["diet"], "veg")
-        self.assertEqual(data["allergens"], ["nuts"])
+        self.assertEqual(data["allergens"], ["peanut"])
+        self.assertEqual(data["food_dislikes"], ["brinjal", "olives"])
+        self.assertFalse(data["onboarding_completed"])
         self.assertNotIn("password", data)
         self.assertNotIn("hashed_password", data)
         self.assertIn("id", data)
@@ -177,6 +180,7 @@ class TestAuthEndpoints(unittest.TestCase):
             {**base, "latitude": -91},
             {**base, "longitude": 181},
             {**base, "longitude": -181},
+            {**base, "allergens": ["brinjal"]},
         ]
         for payload in invalid_cases:
             with self.subTest(payload=payload):
@@ -507,6 +511,7 @@ class TestEvalAndProfileEndpoints(unittest.TestCase):
         self.assertEqual(data["diet"], "veg")
         self.assertEqual(data["allergens"], ["peanut"])
         self.assertEqual(data["default_budget"], 350.0)
+        self.assertFalse(data["onboarding_completed"])
         self.assertNotIn("password", data)
         self.assertNotIn("hashed_password", data)
 
@@ -559,6 +564,27 @@ class TestEvalAndProfileEndpoints(unittest.TestCase):
         # Previously updated omitted fields remain unchanged
         self.assertEqual(data2["city"], "Hyderabad")
         self.assertEqual(data2["default_budget"], 600.0)
+
+        res3 = self.client.patch(
+            "/api/profile",
+            json={"onboarding_completed": True},
+            headers=headers,
+        )
+        self.assertEqual(res3.status_code, 200)
+        self.assertTrue(res3.json()["onboarding_completed"])
+        profile_after_update = self.client.get("/api/profile", headers=headers)
+        self.assertEqual(profile_after_update.status_code, 200)
+        self.assertTrue(profile_after_update.json()["onboarding_completed"])
+        login_again = self.client.post(
+            "/api/auth/login",
+            json={"email": "profile@example.com", "password": "password123"},
+        )
+        self.assertEqual(login_again.status_code, 200)
+        profile_after_login = self.client.get(
+            "/api/profile",
+            headers={"Authorization": f"Bearer {login_again.json()['access_token']}"},
+        )
+        self.assertTrue(profile_after_login.json()["onboarding_completed"])
 
     def test_profile_patch_rejects_invalid_updates(self):
         """Test invalid profile updates return 422."""

@@ -256,6 +256,19 @@ class TestDiscoveryETAAndMenu(_CommerceTestBase):
                 )
                 self.assertEqual(bad_res.status_code, 401)
 
+    def test_dish_search_returns_catalog_match_and_restaurant_context(self):
+        with TestingSessionLocal() as db:
+            dish = db.query(Dish).order_by(Dish.id).first()
+            query = dish.name
+            expected_dish_id = dish.id
+            expected_restaurant_id = dish.restaurant_id
+        response = self.client.get("/api/dishes/search", params={"q": query})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = next(item for item in response.json()["items"] if item["id"] == expected_dish_id)
+        self.assertEqual(result["restaurant_id"], expected_restaurant_id)
+        self.assertTrue(result["restaurant_name"])
+        self.assertEqual(result["name"], query)
+
     def test_restaurant_filters_and_pagination(self):
         # City + availability
         res = self.client.get("/api/restaurants?city=Bengaluru&is_open=true")

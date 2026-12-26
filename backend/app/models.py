@@ -53,7 +53,9 @@ class User(Base):
     longitude = Column(Float, nullable=True)
     diet = Column(String, nullable=False, default=DietEnum.VEG.value)
     allergens = Column(JSON, nullable=False, default=list)
+    food_dislikes = Column(JSON, nullable=False, default=list, server_default="[]")
     default_budget = Column(Float, nullable=True)
+    onboarding_completed = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(
         DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )

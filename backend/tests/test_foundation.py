@@ -99,6 +99,7 @@ class TestFoundation(unittest.TestCase):
         self.assertEqual(user.diet, "veg")
         self.assertEqual(user.allergens, ["peanuts", "dairy"])
         self.assertIsInstance(user.allergens, list)
+        self.assertFalse(user.onboarding_completed)
         self.assertIsNotNone(user.created_at)
 
 

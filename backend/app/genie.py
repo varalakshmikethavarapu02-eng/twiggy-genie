@@ -8,6 +8,7 @@ import time
 import uuid
 from typing import Any
 import weakref
+import json
 
 from google import genai
 from google.genai import types
@@ -50,6 +51,16 @@ def _json_safe(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         return _json_safe(value.model_dump(mode="json", exclude_none=True))
     return str(value)
+
+
+def _safe_error_text(payload: dict[str, Any]) -> str:
+    data = payload.get("error")
+    if isinstance(data, dict):
+        detail = data.get("detail") or data.get("text") or data.get("error")
+    else:
+        detail = data
+    text = str(detail).strip() if detail is not None else "the MCP tool rejected the request"
+    return text[:500]
 
 
 def _tool_declarations(mcp_tools: list[Any]) -> list[types.FunctionDeclaration]:
@@ -115,6 +126,8 @@ async def _run_gemini(
 ) -> dict[str, Any]:
     lock = await _conversation_lock(user_id)
     async with lock:
+        user = db.get(User, user_id)
+        food_dislikes = [str(item).strip() for item in (user.food_dislikes or []) if str(item).strip()] if user else []
         conversation = (
             db.query(GenieConversation)
             .filter(GenieConversation.id == conversation_id)
@@ -172,6 +185,8 @@ async def _run_gemini(
                 activity: list[dict[str, Any]] = []
                 structured_results: list[dict[str, Any]] = []
                 total_calls = 0
+                seen_calls: set[str] = set()
+                last_tool_error = ""
                 final_text = ""
                 for _round in range(MAX_GEMINI_ROUNDS):
                     response = await client.aio.models.generate_content(
@@ -186,7 +201,8 @@ async def _run_gemini(
                                 "results, IDs, prices, or checkout confirmation IDs. Before placing an "
                                 "order, show its preview and wait for explicit confirmation in a later "
                                 "user message. Understand natural English, Hindi, and Hinglish/code-switching; "
-                                "respond in the user's language unless they choose a different language."
+                                "respond in the user's language unless they choose a different language. "
+                                + (f"The user's ingredient dislikes are: {', '.join(food_dislikes)}. Treat these only as taste preferences, not allergies; never add them to allergen restrictions. " if food_dislikes else "")
                             ),
                         ),
                     )
@@ -195,79 +211,113 @@ async def _run_gemini(
                     parts = list(getattr(model_content, "parts", None) or [])
                     calls = [part.function_call for part in parts if getattr(part, "function_call", None)]
                     if not calls:
-                        final_text = response.text or "I couldn't complete that request. Please try again."
+                        final_text = response.text or (
+                            f"I couldn't complete that because: {last_tool_error}. Please retry or narrow the request."
+                            if last_tool_error
+                            else "I couldn't complete that request. Please try again."
+                        )
                         break
                     contents.append(model_content)
                     if total_calls + len(calls) > MAX_TOOL_CALLS_PER_TURN:
                         final_text = "I reached the safe tool-call limit for this message. Please narrow the request and try again."
                         break
                     response_parts = []
+                    stop_after_response = False
                     for call in calls:
                         name = call.name
                         args = _json_safe(call.args or {})
-                        total_calls += 1
-                        if name not in allowed_names:
-                            payload = {"error": "The requested tool is not available."}
-                            activity.append({"tool": name, "status": "rejected"})
-                        elif name == "place_order":
-                            expected = conversation.pending_confirmation_id
-                            if (
-                                not user_confirmed
-                                or conversation.pending_confirmation_turn == turn_number
-                                or not expected
-                            ):
-                                payload = {"error": "Order placement requires a preview and explicit confirmation in a later user message. Please preview the order first."}
-                                activity.append({"tool": name, "status": "confirmation_required"})
+                        call_signature = json.dumps(
+                            {"name": name, "args": args},
+                            sort_keys=True,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                        if call_signature in seen_calls:
+                            payload = {
+                                "error": (
+                                    "Repeated identical tool call skipped. Use the previous result or "
+                                    "narrow the request instead of calling the same tool again."
+                                )
+                            }
+                            activity.append({"tool": name, "status": "repeated"})
+                            last_tool_error = "the same MCP tool call was repeated without progress"
+                            stop_after_response = True
+                        else:
+                            seen_calls.add(call_signature)
+                            total_calls += 1
+                            if name not in allowed_names:
+                                payload = {"error": "The requested tool is not available."}
+                                activity.append({"tool": name, "status": "rejected"})
+                                last_tool_error = "the requested tool is not available"
+                            elif name == "place_order":
+                                expected = conversation.pending_confirmation_id
+                                if (
+                                    not user_confirmed
+                                    or conversation.pending_confirmation_turn == turn_number
+                                    or not expected
+                                ):
+                                    payload = {"error": "Order placement requires a preview and explicit confirmation in a later user message. Please preview the order first."}
+                                    activity.append({"tool": name, "status": "confirmation_required"})
+                                    last_tool_error = "order placement needs a preview and explicit confirmation"
+                                else:
+                                    args = {**args, "confirmation_id": expected}
+                                    conversation.pending_confirmation_id = None
+                                    conversation.pending_confirmation_turn = None
+                                    conversation.pending_confirmation_expires_at = None
+                                    try:
+                                        result = await mcp_session.call_tool(name, args)
+                                        payload, safe_result = _tool_result_content(result)
+                                        failed = bool(getattr(result, "isError", False))
+                                        activity.append({"tool": name, "status": "error" if failed else "completed"})
+                                        if failed:
+                                            last_tool_error = _safe_error_text(payload)
+                                        else:
+                                            structured_results.append({"tool": name, "data": safe_result})
+                                    except Exception:
+                                        payload = {"error": "The MCP tool request failed. Please retry or narrow the request."}
+                                        activity.append({"tool": name, "status": "error"})
+                                        last_tool_error = "the MCP tool request failed"
                             else:
-                                # Always use the backend-issued token tied to this user's
-                                # pending preview, never a model-generated replacement.
-                                args = {**args, "confirmation_id": expected}
-                                # Treat the capability as one-shot locally too. The
-                                # commerce API remains authoritative about expiry/consumption.
-                                conversation.pending_confirmation_id = None
-                                conversation.pending_confirmation_turn = None
-                                conversation.pending_confirmation_expires_at = None
                                 try:
                                     result = await mcp_session.call_tool(name, args)
                                     payload, safe_result = _tool_result_content(result)
-                                    activity.append({"tool": name, "status": "error" if getattr(result, "isError", False) else "completed"})
-                                    if not getattr(result, "isError", False):
+                                    failed = bool(getattr(result, "isError", False))
+                                    activity.append({"tool": name, "status": "error" if failed else "completed"})
+                                    if failed:
+                                        last_tool_error = _safe_error_text(payload)
+                                    else:
                                         structured_results.append({"tool": name, "data": safe_result})
+                                        if name == "preview_order" and isinstance(safe_result, dict):
+                                            confirmation_id = safe_result.get("confirmation_id")
+                                            conversation.pending_confirmation_id = None
+                                            conversation.pending_confirmation_turn = None
+                                            conversation.pending_confirmation_expires_at = None
+                                            if confirmation_id:
+                                                expiry_text = safe_result.get("expires_at")
+                                                try:
+                                                    expires_at = datetime.fromisoformat(
+                                                        expiry_text.replace("Z", "+00:00")
+                                                    ).timestamp()
+                                                except (AttributeError, TypeError, ValueError):
+                                                    expires_at = None
+                                                if expires_at is not None and expires_at > time.time():
+                                                    conversation.pending_confirmation_id = confirmation_id
+                                                    conversation.pending_confirmation_turn = turn_number
+                                                    conversation.pending_confirmation_expires_at = expires_at
                                 except Exception:
-                                    payload = {"error": "The MCP tool request failed. Please try again."}
+                                    payload = {"error": "The MCP tool request failed. Please retry or narrow the request."}
                                     activity.append({"tool": name, "status": "error"})
-                        else:
-                            try:
-                                result = await mcp_session.call_tool(name, args)
-                                payload, safe_result = _tool_result_content(result)
-                                failed = bool(getattr(result, "isError", False))
-                                activity.append({"tool": name, "status": "error" if failed else "completed"})
-                                if not failed:
-                                    structured_results.append({"tool": name, "data": safe_result})
-                                    if name == "preview_order" and isinstance(safe_result, dict):
-                                        confirmation_id = safe_result.get("confirmation_id")
-                                        conversation.pending_confirmation_id = None
-                                        conversation.pending_confirmation_turn = None
-                                        conversation.pending_confirmation_expires_at = None
-                                        if confirmation_id:
-                                            expiry_text = safe_result.get("expires_at")
-                                            try:
-                                                expires_at = datetime.fromisoformat(
-                                                    expiry_text.replace("Z", "+00:00")
-                                                ).timestamp()
-                                            except (AttributeError, TypeError, ValueError):
-                                                expires_at = None
-                                            if expires_at is not None and expires_at > time.time():
-                                                conversation.pending_confirmation_id = confirmation_id
-                                                conversation.pending_confirmation_turn = turn_number
-                                                conversation.pending_confirmation_expires_at = expires_at
-                            except Exception:
-                                payload = {"error": "The MCP tool request failed. Please try again."}
-                                activity.append({"tool": name, "status": "error"})
+                                    last_tool_error = "the MCP tool request failed"
                         response_parts.append(
                             types.Part.from_function_response(name=name, response=payload)
                         )
                     contents.append(types.Content(role="user", parts=response_parts))
+                    if stop_after_response:
+                        final_text = (
+                            "I stopped because Genie requested the same tool with the same arguments "
+                            "again. Please review the result or narrow the request and try again."
+                        )
+                        break
                 else:
                     final_text = "I couldn't finish that request. Please try again."
                 await client.aio.aclose()

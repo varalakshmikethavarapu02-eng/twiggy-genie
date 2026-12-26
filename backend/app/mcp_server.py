@@ -89,6 +89,7 @@ def _order_payload(
     delivery_lng: Optional[float] = None,
     reset_preferences: bool = False,
     diet: Optional[str] = None,
+    diet_override_confirmed: bool = False,
     allergens: Optional[list[str]] = None,
 ) -> OrderCreate:
     values = {
@@ -98,6 +99,7 @@ def _order_payload(
         "delivery_lng": delivery_lng,
         "reset_preferences": reset_preferences,
         "diet": diet,
+        "diet_override_confirmed": diet_override_confirmed,
         "allergens": allergens,
     }
     return OrderCreate(**{key: value for key, value in values.items() if value is not None})
@@ -158,12 +160,14 @@ async def add_to_cart(
     clear_existing: bool = False,
     reset_preferences: bool = False,
     diet: Optional[str] = None,
+    diet_override_confirmed: bool = False,
     allergens: Optional[list[str]] = None,
 ) -> CartResponse:
     """Add a dish to your cart, subject to dietary, allergen, and opening checks."""
     values = {
         "dish_id": dish_id, "quantity": quantity, "clear_existing": clear_existing,
-        "reset_preferences": reset_preferences, "diet": diet, "allergens": allergens,
+        "reset_preferences": reset_preferences, "diet": diet,
+        "diet_override_confirmed": diet_override_confirmed, "allergens": allergens,
     }
     payload = CartItemAdd(**{key: value for key, value in values.items() if value is not None})
     return _invoke(lambda db, user: add_cart_item(payload, db=db, current_user=user))
@@ -201,13 +205,15 @@ async def place_order(
     delivery_lng: Optional[float] = Field(default=None, ge=-180, le=180),
     reset_preferences: bool = False,
     diet: Optional[str] = None,
+    diet_override_confirmed: bool = False,
     allergens: Optional[list[str]] = None,
 ) -> OrderResponse:
     """Place an order only with a live preview confirmation; repeat preview overrides."""
     payload = _order_payload(
         confirmation_id=confirmation_id, delivery_address=delivery_address,
         delivery_lat=delivery_lat, delivery_lng=delivery_lng,
-        reset_preferences=reset_preferences, diet=diet, allergens=allergens,
+        reset_preferences=reset_preferences, diet=diet,
+        diet_override_confirmed=diet_override_confirmed, allergens=allergens,
     )
     return _invoke(lambda db, user: place_order_route(payload, db=db, current_user=user))
 

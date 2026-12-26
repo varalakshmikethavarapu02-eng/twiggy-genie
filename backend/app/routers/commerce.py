@@ -20,6 +20,7 @@ from app.commerce import (
     normalize_diet,
     resolve_active_preferences,
     resolve_delivery_location,
+    saved_diet_allows_candidate,
     validate_allergens,
     validate_dish_for_preferences,
 )
@@ -412,7 +413,9 @@ def list_restaurants(
     if q:
         pattern = f"%{q.strip()}%"
         query = query.filter(
-            Restaurant.name.ilike(pattern) | Restaurant.cuisine.ilike(pattern)
+            Restaurant.name.ilike(pattern)
+            | Restaurant.cuisine.ilike(pattern)
+            | Restaurant.dishes.any(Dish.name.ilike(pattern))
         )
     if min_price_band is not None:
         query = query.filter(Restaurant.price_band >= min_price_band)
@@ -696,6 +699,11 @@ def add_cart_item(
     lost). Pass `reset_preferences=true` to deliberately revert to profile defaults.
     """
     diet_override, allergens_override = _extract_preference_overrides(payload)
+    _enforce_saved_diet_override(
+        current_user,
+        diet_override,
+        confirmed=bool(getattr(payload, "diet_override_confirmed", False)),
+    )
 
     dish = (
         db.query(Dish)
@@ -831,6 +839,11 @@ def update_cart_item(
 ):
     """Update quantity of a cart item, revalidating active order preferences."""
     diet_override, allergens_override = _extract_preference_overrides(payload)
+    _enforce_saved_diet_override(
+        current_user,
+        diet_override,
+        confirmed=bool(getattr(payload, "diet_override_confirmed", False)),
+    )
 
     cart = _get_or_create_cart(db, current_user.id)
     item = next((i for i in cart.items if i.dish_id == dish_id), None)
@@ -962,6 +975,11 @@ def preview_order(
     req = payload or OrderCreate()
     _validate_coord_pair(req.delivery_lat, req.delivery_lng, label="delivery coordinates")
     diet_override, allergens_override = _extract_preference_overrides(req)
+    _enforce_saved_diet_override(
+        current_user,
+        diet_override,
+        confirmed=bool(getattr(req, "diet_override_confirmed", False)),
+    )
     snapshot = checkout_snapshot(
         db, current_user, delivery_address=req.delivery_address,
         delivery_lat=req.delivery_lat, delivery_lng=req.delivery_lng,
@@ -1011,6 +1029,11 @@ def place_order(
         fresh_user = db.query(User).filter(User.id == current_user.id).first()
         if fresh_user is None:
             raise HTTPException(status_code=401, detail="Could not validate credentials", headers={"WWW-Authenticate": "Bearer"})
+        _enforce_saved_diet_override(
+            fresh_user,
+            diet_override,
+            confirmed=bool(getattr(req, "diet_override_confirmed", False)),
+        )
         snapshot = checkout_snapshot(
             db, fresh_user, delivery_address=req.delivery_address,
             delivery_lat=req.delivery_lat, delivery_lng=req.delivery_lng,
@@ -1200,3 +1223,92 @@ def cancel_user_order(
         .first()
     )
     return _serialize_order(refreshed)
+
+
+@router.get("/dishes/search")
+def search_dishes(
+    q: str = Query(..., min_length=1),
+    limit: int = Query(default=30, ge=1, le=120),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_current_user),
+):
+    """Search actual catalog dish names and return matching restaurant context."""
+    pattern = f"%{q.strip()}%"
+    dishes = (
+        db.query(Dish)
+        .options(joinedload(Dish.restaurant))
+        .filter(Dish.name.ilike(pattern))
+        .limit(limit)
+        .all()
+    )
+    unique: dict[str, dict] = {}
+    for dish in dishes:
+        if dish.id in unique:
+            continue
+        restaurant = dish.restaurant
+        unique[dish.id] = {
+            "id": dish.id,
+            "restaurant_id": dish.restaurant_id,
+            "restaurant_name": restaurant.name if restaurant else None,
+            "name": dish.name,
+            "veg_type": dish.veg_type,
+            "jain_friendly": bool(dish.jain_friendly),
+            "spice_level": dish.spice_level,
+            "allergens": list(dish.allergens or []),
+            "price": dish.price,
+            "prep_minutes": dish.prep_minutes,
+            "rating": dish.rating,
+        }
+    return {"items": list(unique.values()), "total": len(unique)}
+
+
+def _enforce_saved_diet_override(
+    user: User,
+    candidate_diet: Optional[str],
+    *,
+    confirmed: bool,
+) -> None:
+    """Block a restrictive profile from being broadened without confirmation."""
+    if candidate_diet is None:
+        return
+    profile_diet = normalize_diet(user.diet)
+    candidate = normalize_diet(candidate_diet)
+    if saved_diet_allows_candidate(profile_diet, candidate):
+        return
+    if not confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Your saved diet is '{profile_diet}'. Changing or overriding it to "
+                f"'{candidate}' requires explicit confirmation. Update Profile to change "
+                "your saved preference, or send explicit confirmation before an order override."
+            ),
+        )
+
+
+def _apply_saved_diet_restrictions(
+    db: Session,
+    user: User,
+    requested_diet: Optional[str],
+    veg_false_only: bool,
+    current_user: Optional[User],
+) -> Optional[str]:
+    """Apply the authenticated user's saved diet as a minimum restriction in restaurant search."""
+    if current_user is not None:
+        profile_diet = normalize_diet(current_user.diet)
+        if requested_diet is not None:
+            if not saved_diet_allows_candidate(profile_diet, requested_diet):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Your saved diet is '{profile_diet}'. Changing or overriding it requires "
+                        "an explicit confirmed preference update."
+                    ),
+                )
+        elif profile_diet in (
+            DietEnum.VEG.value,
+            DietEnum.JAIN.value,
+            DietEnum.EGGETARIAN.value,
+        ):
+            requested_diet = profile_diet
+    return requested_diet
