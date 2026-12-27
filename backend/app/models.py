@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import relationship
 
@@ -55,7 +56,7 @@ class User(Base):
     allergens = Column(JSON, nullable=False, default=list)
     food_dislikes = Column(JSON, nullable=False, default=list, server_default="[]")
     default_budget = Column(Float, nullable=True)
-    onboarding_completed = Column(Boolean, nullable=False, default=False, server_default="0")
+    onboarding_completed = Column(Boolean, nullable=False, default=False, server_default=false())
     created_at = Column(
         DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )

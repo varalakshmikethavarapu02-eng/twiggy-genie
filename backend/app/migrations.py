@@ -1,4 +1,4 @@
-"""Small, explicit database migrations for existing SQLite installations."""
+"""Small, explicit migrations for existing SQLite installations."""
 
 import json
 
@@ -10,9 +10,10 @@ from app.database import Base
 
 
 def initialize_database(engine: Engine) -> None:
-    """Run the SQLite schema migration, then create any missing tables."""
-    migrate_onboarding_completed(engine)
-    migrate_food_dislikes(engine)
+    """Run legacy SQLite migrations when applicable, then create missing tables."""
+    if engine.dialect.name == "sqlite":
+        migrate_onboarding_completed(engine)
+        migrate_food_dislikes(engine)
     Base.metadata.create_all(bind=engine)
 
 
