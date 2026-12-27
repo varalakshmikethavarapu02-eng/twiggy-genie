@@ -27,14 +27,20 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --color-background: #191416;
-  --color-surface: #251d20;
-  --color-border: #493b3e;
-  --color-text: #f7eeeb;
-  --color-muted: #c0afb1;
+  --color-background: #0d0f12;
+  --color-surface: #15181e;
+  --color-elevated: #1e232c;
+  --color-border: rgba(255,255,255,.09);
+  --color-text: #f2f4f7;
+  --color-muted: #a1aab7;
   --color-error: #ffaaa9;
-  --color-success: #8bd398;
-  --green-dark: #a93a4a;
+  --color-success: #48d597;
+  --color-accent: #56d994;
+  --green-dark: #a9273c;
+  --ink: #f2f4f7;
+  --muted: #a1aab7;
+  --paper: #15181e;
+  --line: rgba(255,255,255,.09);
 }
 body { min-height: 100vh; color: var(--color-text); background: var(--color-background); }
 button, input, textarea, select { color: inherit; }
@@ -229,6 +235,138 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .mobile-nav { height: 64px; grid-template-columns: repeat(5, 1fr); }
   .mobile-nav button { display: grid; place-content: center; justify-items: center; }
   .mobile-nav svg { width: 21px; height: 21px; }
+}
+
+/* Dark surfaces, tuned to the Twiggy charcoal palette. */
+:root[data-theme="dark"] body,
+:root[data-theme="dark"] .product-shell,
+:root[data-theme="dark"] .product-content,
+:root[data-theme="dark"] .auth-screen,
+:root[data-theme="dark"] .phase-page { background: #0d0f12; }
+:root[data-theme="dark"] .top-navigation,
+:root[data-theme="dark"] .product-sidebar,
+:root[data-theme="dark"] .mobile-nav,
+:root[data-theme="dark"] .restaurant-card-button,
+:root[data-theme="dark"] .dish-card,
+:root[data-theme="dark"] .cart-panel,
+:root[data-theme="dark"] .cart-items-card,
+:root[data-theme="dark"] .checkout-card,
+:root[data-theme="dark"] .order-history-card,
+:root[data-theme="dark"] .genie-conversation,
+:root[data-theme="dark"] .genie-cart,
+:root[data-theme="dark"] .genie-mobile-cart,
+:root[data-theme="dark"] .auth-card,
+:root[data-theme="dark"] .phase-card,
+:root[data-theme="dark"] .genie-result-card,
+:root[data-theme="dark"] .genie-group-modal { background: #15181e; }
+:root[data-theme="dark"] .discovery-search,
+:root[data-theme="dark"] .filter-row select,
+:root[data-theme="dark"] .filter-chip,
+:root[data-theme="dark"] .category-chip,
+:root[data-theme="dark"] .dish-result-card,
+:root[data-theme="dark"] .genie-composer,
+:root[data-theme="dark"] .message-bubble,
+:root[data-theme="dark"] .suggestion-card,
+:root[data-theme="dark"] .restaurant-results,
+:root[data-theme="dark"] .menu-results,
+:root[data-theme="dark"] .preview-card,
+:root[data-theme="dark"] .order-card,
+:root[data-theme="dark"] .genie-activity-card,
+:root[data-theme="dark"] .genie-confirm,
+:root[data-theme="dark"] .genie-error,
+:root[data-theme="dark"] .genie-thinking,
+:root[data-theme="dark"] .genie-modal-close { background: #1e232c; }
+:root[data-theme="dark"] .genie-composer textarea,
+:root[data-theme="dark"] .restaurant-header,
+:root[data-theme="dark"] .state-card,
+:root[data-theme="dark"] .weather-banner,
+:root[data-theme="dark"] .genie-mobile-cart,
+:root[data-theme="dark"] .genie-group-modal > div { background: #1e232c; }
+:root[data-theme="dark"] .restaurant-card-button,
+:root[data-theme="dark"] .dish-card,
+:root[data-theme="dark"] .restaurant-header,
+:root[data-theme="dark"] .category-chip,
+:root[data-theme="dark"] .filter-chip,
+:root[data-theme="dark"] .filter-row select,
+:root[data-theme="dark"] .discovery-search,
+:root[data-theme="dark"] .cart-panel,
+:root[data-theme="dark"] .cart-items-card,
+:root[data-theme="dark"] .checkout-card,
+:root[data-theme="dark"] .order-history-card,
+:root[data-theme="dark"] .genie-conversation,
+:root[data-theme="dark"] .genie-composer,
+:root[data-theme="dark"] .genie-result-card { border-color: rgba(255,255,255,.09); }
+:root[data-theme="dark"] .brand-mark { color: #092017; background: #62e6a0; }
+:root[data-theme="dark"] .brand-logo-slot { border-color: rgba(255,255,255,.09); background: #1e232c; }
+:root[data-theme="dark"] .brand-name { color: #ff6b7d; }
+:root[data-theme="dark"] .restaurant-visual {
+  border-bottom: 1px solid rgba(255,255,255,.09);
+  background: linear-gradient(135deg, #1e2931 0%, #26352f 48%, #26303a 100%);
+}
+:root[data-theme="dark"] .restaurant-header-image,
+:root[data-theme="dark"] .restaurant-image { border: 0; }
+:root[data-theme="dark"] .restaurant-availability.open,
+:root[data-theme="dark"] .open-state { color: #5be2a0; background: #123528; }
+:root[data-theme="dark"] .restaurant-availability.closed,
+:root[data-theme="dark"] .closed-state { color: #ffaaa9; background: #302126; }
+:root[data-theme="dark"] .category-chip.active { border-color: rgba(255,255,255,.24); box-shadow: 0 0 0 1px rgba(255,255,255,.05) inset; }
+:root[data-theme="dark"] .category-b > span { color: #ffd58a; background: rgba(220,157,55,.18); }
+:root[data-theme="dark"] .category-c > span { color: #8cd6ff; background: rgba(54,151,205,.19); }
+:root[data-theme="dark"] .category-d > span { color: #ff9dc4; background: rgba(205,79,132,.18); }
+:root[data-theme="dark"] .category-h > span { color: #a9ed9a; background: rgba(80,178,77,.18); }
+:root[data-theme="dark"] .category-n > span { color: #c5b1ff; background: rgba(129,97,217,.2); }
+:root[data-theme="dark"] .category-s > span { color: #ffc18e; background: rgba(223,117,56,.18); }
+:root[data-theme="dark"] .filter-chip.active { border-color: rgba(255,255,255,.22); color: #f2f4f7; background: #303947; }
+:root[data-theme="dark"] .top-nav-item.active,
+:root[data-theme="dark"] .mobile-nav button.active,
+:root[data-theme="dark"] .nav-item.active { color: #ff7184; background: #252b35; }
+:root[data-theme="dark"] .genie-entry,
+:root[data-theme="dark"] .button-primary,
+:root[data-theme="dark"] .send-button { color: #fff; background: #a91f35; }
+:root[data-theme="dark"] .genie-entry:hover,
+:root[data-theme="dark"] .button-primary:hover:not(:disabled),
+:root[data-theme="dark"] .send-button:hover:not(:disabled) { background: #c62b44; }
+:root[data-theme="dark"] .cart-summary > div,
+:root[data-theme="dark"] .cart-total,
+:root[data-theme="dark"] .cart-item-info strong,
+:root[data-theme="dark"] .dish-card-main h2,
+:root[data-theme="dark"] .dish-card-action strong { color: var(--color-text); }
+:root[data-theme="dark"] .food-image-fallback { color: #a7e9c0; background: linear-gradient(135deg, #20362e, #202934); }
+
+/* Responsive card sizing and accessible touch targets. */
+.restaurant-visual { aspect-ratio: 16 / 8.8; height: auto; min-height: 132px; }
+.restaurant-image { position: absolute; inset: 0; }
+.restaurant-header-image { width: clamp(110px, 19vw, 230px); height: 145px; flex: none; border: 1px solid var(--color-border); border-radius: 12px; object-fit: cover; }
+.dish-card-image { aspect-ratio: 4 / 3; min-height: 0; }
+.restaurant-availability.open { color: #087a46; background: #e5f8ed; }
+.restaurant-availability { z-index: 1; padding: 6px 9px; border: 1px solid rgba(255,255,255,.22); border-radius: 99px; }
+.category-chip, .filter-chip { min-height: 42px; }
+.top-nav-item, .mobile-nav button, .nav-item { min-height: 44px; }
+.mobile-nav button { touch-action: manipulation; }
+.discovery-page, .menu-page, .cart-page, .orders-page { overflow-wrap: anywhere; }
+
+@media (max-width: 980px) {
+  .restaurant-header-image { width: 145px; height: 112px; }
+  .dish-card { grid-template-columns: minmax(105px, 26%) minmax(0, 1fr) auto; }
+  .dish-result-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-row select { margin-left: 0; }
+}
+@media (max-width: 720px) {
+  .restaurant-visual { min-height: 0; aspect-ratio: 16 / 8.7; }
+  .restaurant-header { display: flex; align-items: center; gap: 12px; }
+  .restaurant-header > div:first-child { min-width: 0; flex: 1; }
+  .restaurant-header-image { width: 92px; height: 92px; border-radius: 12px; }
+  .dish-card { grid-template-columns: 88px minmax(0, 1fr) auto; }
+  .dish-card-main { padding: 11px 0; }
+  .dish-card-action { padding: 11px; }
+  .filter-row { gap: 7px; }
+  .filter-chip, .filter-row select { min-height: 42px; }
+  .discovery-search { min-width: 0; }
+  .discovery-search input { min-width: 0; font-size: 13px; }
+  .genie-entry { min-height: 46px; }
+  .mobile-nav { height: 68px; padding-bottom: env(safe-area-inset-bottom); }
+  .product-shell { padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .product-content { height: calc(100dvh - 68px - env(safe-area-inset-bottom)); }
 }
 
 /* Shared screen states and compact product components. */

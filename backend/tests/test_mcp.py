@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 import asyncio
 
 from fastapi import FastAPI
@@ -56,7 +56,18 @@ def mcp_db(monkeypatch):
             veg_type="veg", jain_friendly=True, spice_level=0,
             allergens=[], price=60.0, prep_minutes=10, rating=4.4,
         )
-        db.add_all([user, other, restaurant, dish])
+        unsafe_veg = Dish(
+            id="D-MCP-PEANUT", restaurant_id="R-MCP", name="Peanut Idli",
+            veg_type="veg", jain_friendly=True, spice_level=0,
+            allergens=["peanut"], price=65.0, prep_minutes=10, rating=4.4,
+        )
+        nonveg = Dish(
+            id="D-MCP-NONVEG", restaurant_id="R-MCP", name="Chicken Curry",
+            veg_type="nonveg", jain_friendly=False, spice_level=1,
+            allergens=[], price=150.0, prep_minutes=15, rating=4.4,
+        )
+        user.allergens = ["peanut"]
+        db.add_all([user, other, restaurant, dish, unsafe_veg, nonveg])
         db.commit()
         user_id, other_id = user.id, other.id
     yield testing_sessions, user_id, other_id
@@ -137,7 +148,9 @@ def test_in_memory_mcp_restaurant_menu_and_input_validation(mcp_db):
             assert restaurants.structured_content["items"][0]["id"] == "R-MCP"
             menu = await client.call_tool("get_menu", {"restaurant_id": "R-MCP", "diet": "veg"})
             assert menu.is_error is False
-            assert menu.structured_content["dishes"][0]["id"] == "D-MCP"
+            assert [item["id"] for item in menu.structured_content["dishes"]] == ["D-MCP"]
+            refused = await client.call_tool("get_menu", {"restaurant_id": "R-MCP", "diet": "nonveg"})
+            assert refused.is_error is True
             invalid = await client.call_tool("add_to_cart", {"dish_id": "D-MCP", "quantity": 0})
             assert invalid.is_error is True
 
@@ -164,6 +177,12 @@ def test_preview_confirm_order_tracking_cancellation_and_isolation(mcp_db):
             order = await client.call_tool("place_order", {"confirmation_id": confirmation_id})
             assert order.is_error is False
             order_id = order.structured_content["id"]
+            order_data = order.structured_content
+            timestamps = [order_data["placed_at"], order_data["updated_at"]]
+            timestamps.extend(event["changed_at"] for event in order_data["status_history"])
+            for timestamp in timestamps:
+                parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                assert parsed.tzinfo is not None and parsed.utcoffset() is not None
 
             other_token = mcp._authenticated_user_id.set(other_id)
             try:

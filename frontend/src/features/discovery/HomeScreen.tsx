@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { listRestaurants, searchDishes } from "../../api";
 import type { DishSearchItem, RestaurantFilters, RestaurantSummary, UserProfile } from "../../api";
+import FoodImage, { restaurantImageFor } from "../../shared/FoodImage";
 
 interface HomeScreenProps {
   token: string;
@@ -83,7 +84,7 @@ export default function HomeScreen({ token, profile, onRestaurant, onGenie }: Ho
       <section className="discovery-content">
         {weatherBanner && <aside className="weather-banner" role="status"><span aria-hidden="true">☁</span><p>{weatherBanner}</p><button type="button" aria-label="Dismiss weather suggestion" onClick={() => setWeatherBanner("")}>×</button></aside>}
         <div className="discovery-heading"><div><p className="eyebrow">TWIGGY PICKS</p><h1>What are you craving?</h1></div><span>{total} places</span></div>
-        {cuisines.length > 0 && <div className="category-row" aria-label="Cuisine shortcuts">{cuisines.map((cuisine) => <button type="button" key={cuisine} className={filters.cuisine === cuisine ? "category-chip active" : "category-chip"} onClick={() => setFilters((current) => ({ ...current, cuisine: current.cuisine === cuisine ? undefined : cuisine }))}><span aria-hidden="true">{cuisine.slice(0, 1).toUpperCase()}</span><strong>{cuisine}</strong></button>)}</div>}
+        {cuisines.length > 0 && <div className="category-row" aria-label="Cuisine shortcuts">{cuisines.map((cuisine) => <button type="button" key={cuisine} className={`category-chip category-${cuisine.slice(0, 1).toLocaleLowerCase()}${filters.cuisine === cuisine ? " active" : ""}`} aria-pressed={filters.cuisine === cuisine} onClick={() => setFilters((current) => ({ ...current, cuisine: current.cuisine === cuisine ? undefined : cuisine }))}><span aria-hidden="true">{cuisine.slice(0, 1).toUpperCase()}</span><strong>{cuisine}</strong></button>)}</div>}
 
         <div className="filter-row" aria-label="Restaurant filters">
           <select aria-label="Filter by city" value={filters.city ?? ""} onChange={(event) => setFilters((current) => ({ ...current, city: event.target.value || undefined }))}><option value="">All six cities</option>{cities.map((city) => <option key={city} value={city}>{city}</option>)}</select>
@@ -102,7 +103,7 @@ export default function HomeScreen({ token, profile, onRestaurant, onGenie }: Ho
         {!loading && !error && restaurants.length === 0 && <div className="state-card"><strong>No matching restaurants</strong><p>Try clearing a filter or changing your search.</p></div>}
 
         {!loading && !error && restaurants.length > 0 && <div className="restaurant-grid">{restaurants.map((restaurant) => <article className="restaurant-card" key={restaurant.id}><button type="button" className="restaurant-card-button" onClick={() => onRestaurant(restaurant.id)}>
-          <div className="restaurant-visual" aria-hidden="true"><span className="restaurant-visual-mark">✦</span><small className={restaurant.is_open ? "restaurant-availability open" : "restaurant-availability closed"}>{restaurant.is_open ? "OPEN" : "CLOSED"}</small></div>
+          <div className="restaurant-visual"><FoodImage src={restaurantImageFor(restaurant.name, restaurant.cuisine)} alt={`${restaurant.name} restaurant`} className="restaurant-image" /><small className={restaurant.is_open ? "restaurant-availability open" : "restaurant-availability closed"}>{restaurant.is_open ? "OPEN" : "CLOSED"}</small></div>
           <div className="restaurant-card-body"><div className="restaurant-card-title"><h2>{restaurant.name}</h2><span>★ {restaurant.rating.toFixed(1)}</span></div><p>{restaurant.cuisine}{restaurant.description ? ` · ${restaurant.description}` : ""}</p><div className="restaurant-meta"><span>{restaurant.eta_minutes != null ? `${restaurant.eta_minutes} min` : "ETA unavailable"}</span><span>{"₹".repeat(restaurant.price_band)}</span><span>{restaurant.city}</span></div></div>
         </button></article>)}</div>}
       </section>

@@ -23,7 +23,7 @@ const catalog: api.RestaurantSummary[] = Array.from({ length: 120 }, (_, index) 
 beforeEach(() => vi.clearAllMocks());
 
 describe("restaurant discovery", () => {
-  it("requests the complete 120-record page and shows real availability without misleading stock food photos", async () => {
+  it("requests the complete 120-record page and shows cuisine-relevant local restaurant images with availability", async () => {
     vi.mocked(api.listRestaurants).mockResolvedValue({ items: catalog, total: 120 });
     render(<HomeScreen token="token" profile={profile} onRestaurant={vi.fn()} onGenie={vi.fn()} />);
     expect(await screen.findByText("120 places")).toBeInTheDocument();
@@ -31,8 +31,9 @@ describe("restaurant discovery", () => {
     expect(api.listRestaurants).toHaveBeenCalledWith("token", expect.objectContaining({ sort_by: "rating", limit: 120, q: undefined }));
     expect(screen.getAllByText("CLOSED")).toHaveLength(9);
     expect(screen.getAllByText("OPEN")).toHaveLength(111);
-    expect(document.querySelectorAll(".restaurant-visual-mark")).toHaveLength(120);
-    expect(document.querySelectorAll("img.restaurant-image")).toHaveLength(0);
+    expect(document.querySelectorAll(".restaurant-visual-mark")).toHaveLength(0);
+    expect(document.querySelectorAll("img.restaurant-image")).toHaveLength(120);
+    expect(Array.from(document.querySelectorAll<HTMLImageElement>("img.restaurant-image")).every((image) => image.getAttribute("loading") === "lazy" && image.getAttribute("src")?.startsWith("/images/restaurants/"))).toBe(true);
     expect(screen.getByText("0 min")).toBeInTheDocument();
   }, 12_000);
 

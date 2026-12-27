@@ -1,6 +1,7 @@
 """Authenticated MCP tools backed directly by Twiggy's commerce handlers."""
 
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from fastapi import HTTPException
@@ -12,6 +13,7 @@ from pydantic import Field
 from starlette.responses import JSONResponse
 
 from app.auth import get_current_user
+from app.commerce import saved_diet_allows_candidate
 from app.config import settings
 from app.database import SessionLocal
 from app.models import User
@@ -74,11 +76,26 @@ def _invoke(operation):
         if user is None:
             raise ToolError("Authentication failed. Please provide a valid Bearer token.")
         try:
-            return operation(db, user)
+            return _serialize_tool_result(operation(db, user))
         except HTTPException as exc:
             raise ToolError(_friendly_error(exc)) from None
     finally:
         db.close()
+
+
+def _serialize_tool_result(value):
+    """Return JSON-native MCP data, attaching UTC to naive database datetimes."""
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): _serialize_tool_result(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_serialize_tool_result(item) for item in value]
+    if hasattr(value, "model_dump"):
+        return _serialize_tool_result(value.model_dump(mode="python"))
+    return value
 
 
 def _order_payload(
@@ -105,6 +122,13 @@ def _order_payload(
     return OrderCreate(**{key: value for key, value in values.items() if value is not None})
 
 
+def _discovery_restrictions(user: User, diet: Optional[str], allergens: Optional[list[str]]):
+    """Keep MCP discovery inside saved dietary and allergen restrictions."""
+    if diet is not None and not saved_diet_allows_candidate(user.diet, diet):
+        raise HTTPException(status_code=400, detail="The requested diet conflicts with your saved dietary preference.")
+    return diet or user.diet, sorted(set(user.allergens or []) | set(allergens or []))
+
+
 @mcp_server.tool()
 async def search_restaurants(
     query: Optional[str] = None,
@@ -123,14 +147,17 @@ async def search_restaurants(
     offset: int = Field(default=0, ge=0),
 ) -> RestaurantListResponse:
     """Search restaurants by city, cuisine, price, diet, rating, and ETA."""
-    return _invoke(lambda db, user: list_restaurants(
-        q=query, city=city, cuisine=cuisine, veg=None, diet=diet,
-        exclude_allergens=exclude_allergens, min_price_band=min_price_band,
-        max_price_band=max_price_band, max_dish_price=max_dish_price,
-        min_rating=min_rating, max_eta_minutes=max_eta_minutes,
-        is_open=is_open, lat=None, lng=None, sort_by=sort_by,
-        limit=limit, offset=offset, db=db, current_user=user,
-    ))
+    def search(db, user):
+        applied_diet, applied_allergens = _discovery_restrictions(user, diet, exclude_allergens)
+        return list_restaurants(
+            q=query, city=city, cuisine=cuisine, veg=None, diet=applied_diet,
+            exclude_allergens=applied_allergens, min_price_band=min_price_band,
+            max_price_band=max_price_band, max_dish_price=max_dish_price,
+            min_rating=min_rating, max_eta_minutes=max_eta_minutes,
+            is_open=is_open, lat=None, lng=None, sort_by=sort_by,
+            limit=limit, offset=offset, db=db, current_user=user,
+        )
+    return _invoke(search)
 
 
 @mcp_server.tool()
@@ -145,12 +172,15 @@ async def get_menu(
     max_spice: Optional[int] = Field(default=None, ge=0, le=5),
 ) -> MenuResponse:
     """Get a restaurant menu with optional diet, allergen, price, and spice filters."""
-    return _invoke(lambda db, user: get_restaurant_menu(
-        restaurant_id=restaurant_id, q=query, diet=diet, veg_type=veg_type,
-        jain_only=jain_only, exclude_allergens=exclude_allergens,
-        max_price=max_price, max_spice=max_spice, lat=None, lng=None,
-        db=db, current_user=user,
-    ))
+    def menu(db, user):
+        applied_diet, applied_allergens = _discovery_restrictions(user, diet, exclude_allergens)
+        return get_restaurant_menu(
+            restaurant_id=restaurant_id, q=query, diet=applied_diet, veg_type=veg_type,
+            jain_only=jain_only, exclude_allergens=applied_allergens,
+            max_price=max_price, max_spice=max_spice, lat=None, lng=None,
+            db=db, current_user=user,
+        )
+    return _invoke(menu)
 
 
 @mcp_server.tool()
