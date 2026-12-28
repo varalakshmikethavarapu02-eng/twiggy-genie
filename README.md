@@ -6,7 +6,7 @@ Twiggy Genie is a restaurant discovery and food-ordering application for a fixed
 
 ## Live project
 
-- **Frontend:** [twiggy-genie-8qbu016q8-only-me-f572.vercel.app](https://twiggy-genie-8qbu016q8-only-me-f572.vercel.app)
+- **Frontend:** [twiggy-genie-ldatzwwmd-only-me-f572.vercel.app](https://twiggy-genie-ldatzwwmd-only-me-f572.vercel.app/)
 - **Backend/API:** [twiggy-genie-mpi5.onrender.com](https://twiggy-genie-mpi5.onrender.com)
 - **MCP endpoint:** [twiggy-genie-mpi5.onrender.com/mcp](https://twiggy-genie-mpi5.onrender.com/mcp)
 - **GitHub (`dev` branch):** [varalakshmikethavarapu02-eng/twiggy-genie/tree/dev](https://github.com/varalakshmikethavarapu02-eng/twiggy-genie/tree/dev)
